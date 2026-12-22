@@ -29,6 +29,7 @@ import sessions  # noqa: E402  (next to this file)
 
 SHIFT_OUT = r" · Shift-out(?: · |$)"
 SUMMARY = r" · Summary\s*$"
+ARCHIVED = r" · Archived \d+ older conversation"  # written by /handoff all; not work on the project
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "release"}
 RECORDS = {"HANDOFF.md", "CARD.md", "INDEX.md"}
 PAGE = 28000  # bytes; Claude Code cuts tool output at 30,000 characters
@@ -100,10 +101,16 @@ def reality(project, since):
             + ("\n".join(lines) or "(none)") + more)
 
 
+def last_time(archive):
+    """When the archived conversation last moved; the file's own date only says when it was archived."""
+    times = re.findall(r"^## #\d+ · (\d{4}-\d\d-\d\d \d\d:\d\d) · ", read(archive) or "", re.M)
+    return times[-1] if times else ""
+
+
 def relay_tail(record, transcript, budget=60000):
     """The end of a conversation archive: messages and replies verbatim, tool use in one line each."""
     conv = sessions.folders(record)[1]
-    arcs = sorted((os.path.join(conv, f) for f in os.listdir(conv) if f.endswith(".md")), key=os.path.getmtime,
+    arcs = sorted((os.path.join(conv, f) for f in os.listdir(conv) if f.endswith(".md")), key=last_time,
                   reverse=True) if os.path.isdir(conv) else []
     if not transcript and not arcs:
         return "(no conversation archive — find the old conversation with sessions.py list and rerun with --from)"
@@ -150,14 +157,16 @@ def list_projects(store):
         m = re.match(r"^- (.+?) -> (.+)$", line.strip())
         if not m:
             continue
-        log_path = os.path.join(m.group(2).strip(), "HANDOFF.md")
-        log = read(log_path) or ""
-        heads = re.findall(r"^### (.+)$", log, re.M)
-        days = re.findall(r"^## (\d{4}-\d{2}-\d{2})", log, re.M)
+        folder = m.group(1).strip()
+        log = read(os.path.join(m.group(2).strip(), "HANDOFF.md")) or ""
+        day = last = ""
+        for h in re.finditer(r"^## (\d{4}-\d{2}-\d{2})|^### (.+)$", log, re.M):
+            if h.group(1):
+                day = h.group(1)
+            elif not re.search(ARCHIVED, h.group(2)):
+                last = f"{day} {h.group(2)}".strip()
         titles = re.findall(r'^#{2,3} .*?· "([^"\n]+)"', log, re.M)
-        mtime = os.path.getmtime(log_path) if os.path.exists(log_path) else 0
-        rows.append((mtime, m.group(1).strip(), titles[-1] if titles else "",
-                     (days[-1] + " " if days else "") + (heads[-1] if heads else "(no entries)")))
+        rows.append((last[:16], folder, titles[-1] if titles else "", last or "(no entries)"))
     if not rows:
         print(f"No projects registered in {os.path.join(store, 'PROJECTS.md')}.")
         return 1
@@ -238,7 +247,7 @@ def report(argv):
     print((from_latest(card, SUMMARY).strip() if card else "(no card yet — read the log below)"), "\n")
     print("## HANDOFF.md (from the latest Shift-out)\n")
     print(from_latest(log, SHIFT_OUT).strip(), "\n")
-    heads = re.findall(r"^### .+$", log, re.M)
+    heads = [h for h in re.findall(r"^### .+$", log, re.M) if not re.search(ARCHIVED, h)]
     if heads and not re.search(SHIFT_OUT, heads[-1]):
         print(f"NOTE: the last entry is not a Shift-out ({heads[-1][4:]}). That conversation may have stopped without handing over.\n")
     index = read(os.path.join(record, "INDEX.md"))

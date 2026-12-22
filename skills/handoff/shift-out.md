@@ -36,3 +36,5 @@ Once ~300 lines have built up since the last Summary (or the start), append `## 
 - the structure: table rows × columns with values, which arrow goes where, hierarchy, order, what is highlighted or crossed out;
 - what it means for the work, kept apart from what is shown;
 - anything illegible or cut off.
+
+This is for images the user pasted. Your own screenshots need no entry: if one matters, say in a few words in the log what it showed.

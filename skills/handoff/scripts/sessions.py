@@ -1,10 +1,13 @@
 """Find conversations, recover the user's exact words, and archive whole conversations.
 Reads Claude Code (~/.claude/projects/*/<id>.jsonl), Codex (~/.codex/sessions/**/rollout-*.jsonl) and
 Antigravity (~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl) transcripts.
-Reads transcripts, never changes them; writes only into the record folder; sends nothing anywhere.
+Reads transcripts, never changes them; writes only into the record folder and the store; sends nothing anywhere.
 Standard library only (on Windows, `archive` shrinks the agent's screenshots with the built-in PowerShell).
 
     python sessions.py list [--grep WORD] [--limit 20]     the store, and recent conversations: time, agent, title, id
+    python sessions.py pending [--skip ID ...]
+        conversations not (fully) archived in the store; --skip records in STORE/SKIPPED.md the ones the user
+        does not want kept: they are listed again only if the user writes more in them
     python sessions.py quotes TRANSCRIPT [--since TIME]    the user's messages, verbatim, with times
     python sessions.py images TRANSCRIPT RECORD [--since TIME]
         save the screenshots the user pasted into RECORD/screenshots; identical images are saved once;
@@ -15,6 +18,7 @@ Standard library only (on Windows, `archive` shrinks the agent's screenshots wit
         RECORD/screenshots, the agent's own to RECORD/conversations/images as compressed JPEGs.
         Then checks every item against the transcript and prints the counts.
 
+TRANSCRIPT is a file, or a conversation id (part of it will do if unique).
 RECORD is the record folder (the one with HANDOFF.md). Folders already there are reused; new ones are named
 in Chinese when HANDOFF.md is in Chinese. TIME is local ("2026-12-22 09:42") unless it carries a zone.
 """
@@ -42,7 +46,8 @@ IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", "
 STRIP = [re.compile(p, re.S) for p in (
     r"<system-reminder>.*?</system-reminder>", r"<t3_context\b.*?</t3_context>",
     r"<local-command-caveat>.*?</local-command-caveat>", r"<environment_context>.*?</environment_context>",
-    r"<command-message>.*?</command-message>", r"\[Attached (?:file|image)[^\]]*\]", r"\[Image: [^\]]*\]")]
+    r"<command-message>.*?</command-message>", r"<external_codex_apps_\w+>.*?</external_codex_apps_\w+>",
+    r"<turn_aborted>.*?</turn_aborted>", r"\[Attached (?:file|image)[^\]]*\]", r"\[Image: [^\]]*\]")]
 CITATIONS = re.compile(r"<assistant_citations>.*?(\[.*\]).*?</assistant_citations>", re.S)
 NOISE = re.compile(r"^\s*(\[command /(compact|clear|cost|context)\]|<task-notification>|<local-command-stdout>|"
                    r"Compacted|This session is being continued|The following is the Codex agent history)", re.S)
@@ -72,6 +77,19 @@ def store():
 def utc(when):
     """--since as the UTC form transcripts use; a time without a zone is local time."""
     return datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def transcripts():
+    return glob.glob(CLAUDE_GLOB) + glob.glob(CODEX_GLOB, recursive=True) + glob.glob(AG_GLOB)
+
+
+def find_transcript(name):
+    if os.path.isfile(name):
+        return name
+    hits = [p for p in transcripts() if name in session_id(p)]
+    if len(hits) != 1:
+        sys.exit(f"{name}: no such file, and {len(hits)} conversations have it in their id.")
+    return hits[0]
 
 
 def agent_of(path):
@@ -472,7 +490,7 @@ def cmd_archive(a):
 
 def cmd_list(a):
     print(f"Store: {store() or '(none set)'}")
-    files = sorted(glob.glob(CLAUDE_GLOB) + glob.glob(CODEX_GLOB, recursive=True) + glob.glob(AG_GLOB), key=os.path.getmtime, reverse=True)
+    files = sorted(transcripts(), key=os.path.getmtime, reverse=True)
     shown = 0
     for path in files:
         if shown >= a.limit:
@@ -492,6 +510,91 @@ def cmd_list(a):
         mine = " | THIS CONVERSATION" if sid in os.environ.values() else ""
         print(f"{datetime.fromtimestamp(os.path.getmtime(path)):%Y-%m-%d %H:%M} | {agent_of(path)} | "
               f"{title or '(no title)'} | id {sid}{mine}\n    {path}\n    first message: {first}")
+    return 0
+
+
+def cleanup_days():
+    """Claude Code deletes transcripts unused for this many days (30 unless set)."""
+    try:
+        with open(os.path.join(HOME, ".claude", "settings.json"), encoding="utf-8") as fh:
+            return int(json.load(fh).get("cleanupPeriodDays", 30))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 30
+
+
+def no_keys(text):
+    """Titles and first messages get listed and stored: hide link parameters and two-step login links."""
+    return re.sub(r"otpauth\S*|(?<=\?)[^\s?]*=\S*", "…", text)
+
+
+def cmd_pending(a):
+    root = store()
+    if not root:
+        sys.exit("No store set (HANDOFF_STORE).")
+    skip_file = os.path.join(root, "SKIPPED.md")
+    skipped = {}
+    if os.path.exists(skip_file):
+        with open(skip_file, encoding="utf-8") as fh:
+            skipped = {m.group(1): int(m.group(2)) for m in re.finditer(r"^- (\S+) · (\d+) messages", fh.read(), re.M)}
+    archives = {}
+    for name in ("conversations", "对话"):
+        for p in glob.glob(os.path.join(glob.escape(root), "*", name, "*.md")):
+            m = re.search(r"-(claude|codex|antigravity)-(.{8})\.md$", os.path.basename(p))
+            if m:
+                archives[m.groups()] = p
+    rows, days = [], cleanup_days()
+    for path in transcripts():
+        title, first, n = "", "", 0
+        for _, kind, text, imgs in messages(path):
+            if kind == "title":
+                title = no_keys(text)
+                continue
+            t = " ".join(clean(text).split())
+            first = first or no_keys(t)[:100]
+            n += bool(t or imgs)
+        if n:
+            rows.append((os.path.getmtime(path), path, session_id(path), title or "(no title)", first or "(image only)", n))
+    if a.skip:
+        new = []
+        for want in a.skip:
+            hits = [r for r in rows if want in r[2]]
+            if len(hits) != 1:
+                sys.exit(f"{want}: matches {len(hits)} conversations, nothing saved.")
+            new.append(f"- {hits[0][2]} · {hits[0][5]} messages · {hits[0][3]}\n")
+        head = "" if os.path.exists(skip_file) else "# Conversations the user chose not to archive\n\n"
+        with open(skip_file, "a", encoding="utf-8", newline="") as fh:
+            fh.write(head + "".join(new))
+        print(f"Skipped from now on: {len(new)} ({skip_file})")
+        return 0
+    shown = hidden = complete = 0
+    short = []
+    for mtime, path, sid, title, first, n in sorted(rows, reverse=True):
+        agent, state = agent_of(path), "not archived"
+        arc = archives.get((agent, sid[-8:]))
+        if n <= skipped.get(sid, -1):
+            hidden += 1
+            continue
+        if arc:
+            items = list(entries(path))
+            with open(arc, encoding="utf-8", errors="surrogatepass", newline="") as fh:
+                left = len(items) - covered(fh.read(), items)
+            if not left:
+                complete += 1
+                continue
+            state = f"{left} new item(s) since archived in {os.path.dirname(os.path.dirname(arc))}"
+        when = datetime.fromtimestamp(mtime)
+        if n < 3 and not arc and sid not in os.environ.values():
+            short.append(f"{when:%m-%d} | {agent} | {sid if agent == 'codex' else sid[:8]} | "
+                         + (title if title != "(no title)" else first)[:60])
+            continue
+        shown += 1
+        left = f" | deleted in {max(0, days - (datetime.now() - when).days)} days if unused" if agent == "claude" else ""
+        mine = " | THIS CONVERSATION" if sid in os.environ.values() else ""
+        print(f"{shown}. {when:%Y-%m-%d %H:%M} | {agent} | {title} | {n} user message(s) | {state}{left} | id {sid}{mine}\n"
+              f"    first message: {first}")
+    if short:
+        print(f"\nOnly 1 or 2 user messages ({len(short)}):\n" + "\n".join(short))
+    print(f"\n{shown + len(short)} listed; not shown: {complete} fully archived, {hidden} skipped earlier.")
     return 0
 
 
@@ -526,6 +629,8 @@ def main():
     pl = sub.add_parser("list")
     pl.add_argument("--grep")
     pl.add_argument("--limit", type=int, default=20)
+    pp = sub.add_parser("pending")
+    pp.add_argument("--skip", nargs="+", metavar="ID")
     pq = sub.add_parser("quotes")
     pq.add_argument("transcript")
     pq.add_argument("--since")
@@ -537,7 +642,10 @@ def main():
     pa.add_argument("transcript")
     pa.add_argument("record")
     a = ap.parse_args()
-    return {"list": cmd_list, "quotes": cmd_quotes, "images": cmd_images, "archive": cmd_archive}[a.cmd](a)
+    if getattr(a, "transcript", None):
+        a.transcript = find_transcript(a.transcript)
+    return {"list": cmd_list, "pending": cmd_pending, "quotes": cmd_quotes, "images": cmd_images,
+            "archive": cmd_archive}[a.cmd](a)
 
 
 if __name__ == "__main__":

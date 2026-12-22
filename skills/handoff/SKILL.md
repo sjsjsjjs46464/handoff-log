@@ -1,11 +1,11 @@
 ---
 name: handoff
-description: Shared, append-only project records so any AI agent (Claude Code, Codex, Antigravity, Cursor, Gemini CLI) can continue a project where the last one stopped. Use only (1) once a day per conversation, after its first real work on a specific project that day, (2) for a shift-out - the user types /handoff or says "handoff", "交班", "交接", or that quota is running out, or (3) when the user asks to record something. Shift-in is the `takeover` skill; continuing in a new conversation is `relay`.
+description: Shared, append-only project records so any AI agent (Claude Code, Codex, Antigravity, Cursor, Gemini CLI) can continue a project where the last one stopped. Use only (1) once a day per conversation, after its first real work on a specific project that day, (2) for a shift-out - the user types /handoff or says "handoff", "交班", "交接", or that quota is running out, (3) when the user types /handoff all or asks to archive all their conversations, or (4) when the user asks to record something. Shift-in is the `takeover` skill; continuing in a new conversation is `relay`.
 ---
 
 # handoff
 
-Base rules. For a shift-out, also read `shift-out.md`.
+Base rules. For a shift-out, also read `shift-out.md`; for `/handoff all`, read `all.md` instead.
 
 One record folder per project, and nothing else — no copies of the user's files:
 

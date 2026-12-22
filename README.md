@@ -60,6 +60,7 @@ A day in HANDOFF.md:
 | Continue in another agent | Type `/takeover` (or say "take over"). It lists your projects, most recent first, and asks which one |
 | Quota ran out before you could hand over | `/takeover` in the new agent. It finds the old conversation on your disk, archives it and catches up from there |
 | Take over a specific project | `/takeover my-app` |
+| Save all your old conversations at once | `/handoff all`. It lists every conversation not archived yet, suggests which to keep and which are throwaway, and archives only the ones you pick. It never deletes a conversation for you |
 | Everyday work | Just work. After a conversation's first real work on a project each day, the agent quietly writes one entry |
 
 `/takeover` with no project prints a list like this:
@@ -121,6 +122,7 @@ skills/
 ├── handoff/
 │   ├── SKILL.md          base rules: where records live, append-only, once a day (the only file read day to day)
 │   ├── shift-out.md      read only at shift-out: steps, INDEX, screenshot descriptions, card, archive
+│   ├── all.md            read only for /handoff all: list, let the user pick, archive, summarise
 │   ├── template.md       the top of a new project's HANDOFF.md
 │   └── scripts/
 │       ├── takeover.py       shift-in: lists projects, or prints the card, recent log and changed files, in pages that fit an agent's output limit
@@ -132,7 +134,7 @@ skills/
     └── SKILL.md          read only for relay: adds just two differences to takeover
 ```
 
-The scripts read conversation files and never modify them; they write only archives and images, into the record folder. On Windows the agent's screenshots are shrunk with the built-in System.Drawing — nothing to install.
+The scripts read conversation files and never modify them; they write only archives and images, into the record folder, and the list of conversations you chose to skip (`SKIPPED.md`). On Windows the agent's screenshots are shrunk with the built-in System.Drawing — nothing to install.
 
 ## Token cost
 
