@@ -78,6 +78,14 @@ HANDOFF.md 里的一天：
 
 需要 Python 3（只用标准库）。
 
+**一键安装**：用 [skills CLI](https://github.com/vercel-labs/skills)（按提示勾选你用的 agent），然后照下面第 2 步做：
+
+```bash
+npx skills add sjsjsjjs46464/handoff-log
+```
+
+或者手动安装：
+
 **1. 复制三个 skill**（`handoff`、`takeover`、`relay`）到各个 agent 的 skill 文件夹：
 
 | Agent | skill 文件夹 |

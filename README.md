@@ -78,6 +78,14 @@ Once you pick a project, an agent that can rename its conversation (in T3 Code, 
 
 Requires Python 3 (standard library only).
 
+**Quick install** with the [skills CLI](https://github.com/vercel-labs/skills) (pick your agents when asked), then do step 2 below:
+
+```bash
+npx skills add sjsjsjjs46464/handoff-log
+```
+
+Or install manually:
+
 **1. Copy the three skills** (`handoff`, `takeover`, `relay`) into each agent's skills folder:
 
 | Agent | Skills folder |
