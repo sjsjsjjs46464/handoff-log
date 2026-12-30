@@ -8,7 +8,9 @@ description: Shift-in - take over a project from the previous AI agent. Use when
 Read `../handoff/SKILL.md` first (base rules). Scripts are in `../handoff/scripts/`.
 
 1. **Which project?** If the user named none, run `takeover.py`, show the list, and wait for their choice.
-2. **Read**: `takeover.py <project folder>` prints the card, the log since the last shift-out and the files changed since. If it says there are more pages, read them all (`--page 2`, …). Open `INDEX.md` or a project file only when the next step needs it.
+2. **Read L1**: `takeover.py <project folder>` prints the card, the log since the last shift-out (capped; pass `--full` only if needed) and the files changed since. If it says there are more pages, read them all (`--page 2`, …). Do not open `INDEX.md`, images, docs, or archives upfront. Only when the user later mentions a topic or details differ:
+   - **L2 (overview)**: `takeover.py <project folder> --raw --level 2 --grep <word>`
+   - **L3 (verbatim exact)**: `takeover.py <project folder> --raw --range <A>-<B>` or `--raw --grep <word>`
    If it notes that the last conversation never handed over (quota ran out, say), find that conversation with `sessions.py list` and rerun with `--from <transcript>`: this archives it and prints its end. Include in step 5 what the records lack.
 3. **Rename** this conversation if you can (T3 Code: `t3_thread_update`) to `<project> - <title in the latest card section>`, without repeating the project name.
 4. **Reply with the receipt and stop** until the user confirms.

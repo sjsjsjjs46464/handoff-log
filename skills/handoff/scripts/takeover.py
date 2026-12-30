@@ -1,18 +1,28 @@
 """Print what an agent needs to take over a project.
 
 Usage:
-    python takeover.py [PROJECT_OR_RECORD_FOLDER] [--store STORE] [--relay] [--from TRANSCRIPT] [--page N]
+    python takeover.py [PROJECT_OR_RECORD_FOLDER] [--store STORE] [--relay] [--raw] [--level 2|3] [--range A-B] [--grep WORD] [--budget N] [--full] [--from TRANSCRIPT] [--page N]
+
+Three-layer progressive loading (better than lossy compaction):
+  L1 (default / --relay): CARD.md + reality check + archive pointer + last user request (short or #N).
+  L2 (--raw --level 2 --grep WORD): matching lines in HANDOFF.md / INDEX.md + compact matching turns.
+  L3 (--raw --range A-B / --raw --grep WORD): exact verbatim items (no truncation; skips harness/tools unless --full).
 
 The record folder holds HANDOFF.md, CARD.md and INDEX.md. It is the project folder itself, or,
 when the user keeps records apart, the folder that STORE/PROJECTS.md maps the project to
 ("- <project folder> -> <record folder>"). STORE defaults to the HANDOFF_STORE environment variable.
 With a store and no folder, it lists the registered projects so the agent can ask which one.
 
-Prints: CARD.md from its latest Summary, HANDOFF.md from the latest Shift-out, the size of INDEX.md,
-and the files in the project changed since the last record update (or git status).
---relay also brings the latest conversation archive up to date and prints its end (about 60,000
-characters): messages and replies verbatim, tool use shortened to one line each.
---from does the same for the given transcript, e.g. of a conversation that never handed over.
+Prints: CARD.md from its latest Summary, HANDOFF.md from the latest Shift-out (capped to keep shift-in
+compact; use --full for uncapped output), the size of INDEX.md, and the files in the project changed
+since the last record update (or git status).
+--relay also updates the latest conversation archive and prints only its pointer + the latest user
+message (summary-first, keeping relay far cheaper than staying in a long session).
+If the summary disagrees with files or misses details, read just that slice of the archive VERBATIM with:
+  --raw --range A-B     print items #A to #B verbatim (no truncation; skips harness/tool noise unless --full)
+  --raw --grep WORD     print matching items verbatim with 1 neighboring turn (capped by --budget)
+  --raw [--budget N]    print a compact conversation tail (default 8,000 characters)
+--from updates and targets the given transcript, e.g. of a conversation that never handed over.
 Agents' tools cut long output, so it comes in pages: read page 1, then --page 2 and so on to the last.
 Standard library only; writes nothing except those archives.
 """
@@ -33,6 +43,11 @@ ARCHIVED = r" · Archived \d+ older conversation"  # written by /handoff all; no
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "release"}
 RECORDS = {"HANDOFF.md", "CARD.md", "INDEX.md"}
 PAGE = 28000  # bytes; Claude Code cuts tool output at 30,000 characters
+LOG_BUDGET = 8000         # chars of HANDOFF.md printed on shift-in (unless --full)
+RELAY_LOG_BUDGET = 3000   # chars of HANDOFF.md printed on relay when CARD.md exists
+RELAY_BUDGET = 8000       # chars of conversation tail printed on --relay
+ASSISTANT_CAP = 1200      # chars per assistant message in compact relay tail
+USER_CAP = 2000           # chars per user message in compact relay tail
 
 
 def read(path):
@@ -73,7 +88,25 @@ def from_latest(text, pattern):
     return text[start:]
 
 
-def reality(project, since):
+def clip_tail(text, budget, note):
+    """Keep the last `budget` chars on a line boundary."""
+    if len(text) <= budget:
+        return text
+    cut = text.find("\n", len(text) - budget)
+    kept = text[cut + 1:] if cut >= 0 else text[-budget:]
+    omitted = len(text) - len(kept)
+    return f"[{note}: omitted {omitted} earlier chars; use --full or grep to inspect]\n\n{kept}"
+
+
+def clip_middle(text, cap, head, tail):
+    """Keep the start and end of an oversized message."""
+    if len(text) <= cap:
+        return text
+    omitted = len(text) - head - tail
+    return f"{text[:head].rstrip()}\n… [omitted {omitted} chars; grep the archive if needed] …\n{text[-tail:].lstrip()}"
+
+
+def reality(project, since, full=False):
     try:
         r = subprocess.run(["git", "-C", project, "status", "--short"], capture_output=True, text=True, timeout=30)
         if r.returncode == 0:
@@ -95,8 +128,9 @@ def reality(project, since):
             if m > since:
                 changed.append((m, p))
     changed.sort(reverse=True)
-    lines = [f"{datetime.fromtimestamp(m):%Y-%m-%d %H:%M}  {os.path.relpath(p, project)}" for m, p in changed[:30]]
-    more = f"\n… and {len(changed) - 30} more" if len(changed) > 30 else ""
+    limit = 30 if full else 15
+    lines = [f"{datetime.fromtimestamp(m):%Y-%m-%d %H:%M}  {os.path.relpath(p, project)}" for m, p in changed[:limit]]
+    more = f"\n… and {len(changed) - limit} more" if len(changed) > limit else ""
     return (f"Files in the project modified after {datetime.fromtimestamp(since):%Y-%m-%d %H:%M}:\n"
             + ("\n".join(lines) or "(none)") + more)
 
@@ -107,13 +141,13 @@ def last_time(archive):
     return times[-1] if times else ""
 
 
-def relay_tail(record, transcript, budget=60000):
-    """The end of a conversation archive: messages and replies verbatim, tool use in one line each."""
+def latest_archive(record, transcript):
+    """Ensure the archive is up to date (when transcript exists) and return (path, other_titles)."""
     conv = sessions.folders(record)[1]
     arcs = sorted((os.path.join(conv, f) for f in os.listdir(conv) if f.endswith(".md")), key=last_time,
                   reverse=True) if os.path.isdir(conv) else []
     if not transcript and not arcs:
-        return "(no conversation archive — find the old conversation with sessions.py list and rerun with --from)"
+        return None, []
     path = arcs[0] if arcs else None
     if not transcript:
         m = re.search(r"^Transcript: (.+)$", (read(path) or "")[:2000], re.M)
@@ -121,32 +155,181 @@ def relay_tail(record, transcript, budget=60000):
     if os.path.isfile(transcript):  # add what was said after the last archive run
         path = sessions.archive(transcript, record)[0] or path
     others = [read(p).split("\n", 1)[0].split(" — ", 1)[-1] for p in arcs if p != path][:5]
+    return path, others
+
+
+def split_items(text):
+    """Return list of (item_no, head, body) from an archive file."""
+    parts = re.split(r"^(## #(\d+) · .*)$", text, flags=re.M)
+    items = []
+    for i in range(1, len(parts) - 2, 3):
+        items.append((int(parts[i + 1]), parts[i], parts[i + 2].strip()))
+    return items
+
+
+def format_item(head, body, full=False, budget=None, verbatim=False):
+    """Format one archive item; returns None to skip harness/tool noise/thinking unless --full."""
+    if not full and " · harness" in head:
+        return None
+    if re.search(r" · summary(?: · |$)", head):
+        if not full and not verbatim and budget:
+            body = clip_tail(body, max(1000, budget // 2), "summary trimmed")
+        return f"{head}\n{body}\n"
+    if re.search(r" · user(?: · |$)", head):
+        if not full and not verbatim:
+            body = clip_middle(body, USER_CAP, 600, 1200)
+        return f"{head}\n{body}\n"
+    if re.search(r" · assistant(?: · |$)", head):
+        if not full and not verbatim:
+            body = clip_middle(body, ASSISTANT_CAP, 400, 600)
+        return f"{head}\n{body}\n"
+    if " · thinking" in head:
+        return None
+    if not full:
+        return None
+    flat = " ".join(re.sub(r"^`{3,}$", "", body, flags=re.M).split())
+    return f"{head}: {flat[:160]}{'…' if len(flat) > 160 else ''}\n"
+
+
+def relay_summary(record, transcript):
+    """Summary-first relay pointer: archive path, item count, and only the last real user message pointer."""
+    path, others = latest_archive(record, transcript)
     if others:
         print("Other archived conversations: " + "; ".join(others))
     if not path:
-        return "(nothing to show)"
+        return "(no conversation archive — find the old conversation with sessions.py list and rerun with --from)"
+    items = split_items(read(path) or "")
+    total = items[-1][0] if items else 0
+    last_user = ""
+    for num, head, body in reversed(items):
+        if re.search(r" · user(?: · |$)", head) and " · harness" not in head:
+            if len(body) <= 400:
+                last_user = f"{head}\n{body}"
+            else:
+                last_user = (f"{head} ({len(body)} chars — preview omitted; fetch verbatim with "
+                             f"--raw --range {num}-{num})")
+            break
+    lines = [
+        f"Archive: {path} ({total} items)",
+        "Layer: L1 (key points only — do not read L2/L3 until the user raises that topic or details differ).",
+        "  L2 (topic overview): --raw --level 2 --grep <word>",
+        "  L3 (verbatim exact): --raw --range <A>-<B>  or  --raw --grep <word>",
+    ]
+    if last_user:
+        lines.append("\nLast user message:\n" + last_user)
+    return "\n".join(lines)
+
+
+def l2_lookup(record, grep_word, budget=RELAY_BUDGET):
+    """L2 overview for a topic: matching lines in HANDOFF.md / INDEX.md plus brief archive hits."""
+    if not grep_word:
+        return "(L2 lookup needs --grep <word>)"
+    needle = grep_word.lower()
+    out = [f"Layer: L2 (topic overview for '{grep_word}')"]
+    for fname in ("HANDOFF.md", "INDEX.md"):
+        content = read(os.path.join(record, fname)) or ""
+        hits = [ln.strip() for ln in content.splitlines() if needle in ln.lower()]
+        if hits:
+            out.append(f"\n[{fname}] ({len(hits)} match line(s)):")
+            out.extend(hits[:12])
+            if len(hits) > 12:
+                out.append(f"… and {len(hits) - 12} more")
+    path, _ = latest_archive(record, None)
+    if path:
+        items = split_items(read(path) or "")
+        matches = []
+        for num, head, body in items:
+            if " · harness" in head or " · thinking" in head:
+                continue
+            if re.search(r" · (user|assistant)(?: · |$)", head) and (needle in body.lower() or needle in head.lower()):
+                snippet = " ".join(body.split())[:220]
+                matches.append(f"- #{num} ({head.split(' · ')[1]} · {head.split(' · ')[2]}): {snippet}{'…' if len(body) > 220 else ''}")
+        if matches:
+            out.append(f"\n[Archive hits — fetch exact wording with --raw --range <N>-<N>] ({len(matches)}):")
+            out.extend(matches[-12:])
+            if len(matches) > 12:
+                out.append(f"… ({len(matches) - 12} older hits omitted)")
+    return clip_tail("\n".join(out), budget, "L2 trimmed")
+
+
+def raw_slice(record, transcript, budget=RELAY_BUDGET, item_range=None, grep_word=None, full=False, level=3):
+    """Fetch conversation excerpts on demand (L2 overview or L3 verbatim exact slice)."""
+    if level == 2 and not item_range:
+        return l2_lookup(record, grep_word, budget=budget)
+    path, _ = latest_archive(record, transcript)
+    if not path:
+        return "(no conversation archive — find the old conversation with sessions.py list and rerun with --from)"
+    items = split_items(read(path) or "")
+    if not items:
+        return f"(empty archive: {path})"
+    header = f"Archive: {path} ({items[-1][0]} items)\n"
+    if item_range:
+        lo, hi = item_range
+        picked = []
+        for num, head, body in items:
+            if not (lo <= num <= hi):
+                continue
+            chunk = format_item(head, body, full=full, budget=budget, verbatim=True)
+            if chunk:
+                picked.append(chunk)
+        if not picked:
+            return header + f"(no user/assistant items in #{lo}-#{hi}; add --full to include harness/tools)"
+        return header + f"Showing #{lo}-#{hi} (verbatim):\n\n" + "\n".join(picked)
+    if grep_word:
+        needle = grep_word.lower()
+        hits = set()
+        for idx, (_, head, body) in enumerate(items):
+            if not full and " · harness" in head:
+                continue
+            if needle in body.lower() or needle in head.lower():
+                hits.update(i for i in (idx - 1, idx, idx + 1) if 0 <= i < len(items))
+        if not hits:
+            return header + f"(no matches for '{grep_word}')"
+        picked, used = [], 0
+        for idx in sorted(hits):
+            num, head, body = items[idx]
+            chunk = format_item(head, body, full=full, budget=budget, verbatim=True)
+            if not chunk:
+                continue
+            if used + len(chunk) > budget and picked:
+                picked.append(f"[stopped at {budget} chars; narrow --grep or use --range {num}-<end> for exact verbatim items]")
+                break
+            picked.append(chunk)
+            used += len(chunk)
+        return header + f"Matches for '{grep_word}' (verbatim, with neighboring turns):\n\n" + "\n".join(picked)
+    return header + relay_tail(record, transcript, budget=budget, full=full)
+
+
+def relay_tail(record, transcript, budget=RELAY_BUDGET, full=False):
+    """The end of a conversation archive; compact by default to keep relay cheaper than staying."""
+    path, others = latest_archive(record, transcript)
+    if not path:
+        return "(no conversation archive — find the old conversation with sessions.py list and rerun with --from)"
+    if others:
+        print("Other archived conversations: " + "; ".join(others))
     text = read(path)
-    parts = re.split(r"^(## #\d+ · .*)$", text, flags=re.M)
-    picked, used, summary = [], 0, False
-    for i in range(len(parts) - 2, 0, -2):
-        head, body = parts[i], parts[i + 1].strip()
+    items = split_items(text)
+    picked, used, summary, skipped_tools = [], 0, False, 0
+    for _, head, body in reversed(items):
         if re.search(r" · summary(?: · |$)", head):
             if summary:  # the latest one covers the earlier ones
                 continue
             summary = True
-        if re.search(r" · (user|assistant|summary)(?: · |$)", head):
-            chunk = f"{head}\n{body}\n"
-        elif " · thinking" in head:
+        chunk = format_item(head, body, full=full, budget=budget)
+        if chunk is None:
+            if " · thinking" not in head:
+                skipped_tools += 1
             continue
-        else:
-            flat = " ".join(re.sub(r"^`{3,}$", "", body, flags=re.M).split())
-            chunk = f"{head}: {flat[:160]}{'…' if len(flat) > 160 else ''}\n"
         if used + len(chunk) > budget and picked:
             break
         picked.append(chunk)
         used += len(chunk)
+    if not picked:
+        return "(no matching items in archive tail — grep the archive directly)"
     first = re.match(r"## #(\d+)", picked[-1]).group(1)
-    return (f"\nShowing items #{first} to the end (thinking and older summaries left out, tool use shortened). "
+    detail = (f"thinking, older summaries and {skipped_tools} tool items omitted; long replies trimmed"
+              if not full else "thinking and older summaries left out, tool use shortened")
+    return (f"\nShowing items #{first} to the end ({detail}). "
             f"For anything older or cut short, grep the archive; never guess.\n\n" + "\n".join(reversed(picked)))
 
 
@@ -217,8 +400,42 @@ def main():
 
 
 def report(argv):
+    full = "--full" in argv
+    argv = [x for x in argv if x != "--full"]
+    raw = "--raw" in argv
+    argv = [x for x in argv if x != "--raw"]
+    level = 3
+    if "--level" in argv:
+        i = argv.index("--level")
+        if i + 1 < len(argv) and argv[i + 1] in ("2", "3"):
+            level = int(argv[i + 1])
+        del argv[i:i + 2]
+        raw = True
     relay = "--relay" in argv
     argv = [x for x in argv if x != "--relay"]
+    budget = RELAY_BUDGET
+    if "--budget" in argv:
+        i = argv.index("--budget")
+        if i + 1 < len(argv) and argv[i + 1].isdigit():
+            budget = max(1000, int(argv[i + 1]))
+        del argv[i:i + 2]
+    item_range = None
+    if "--range" in argv:
+        i = argv.index("--range")
+        raw_arg = argv[i + 1] if i + 1 < len(argv) else ""
+        m = re.match(r"^(\d+)(?:-(\d+))?$", raw_arg)
+        if m:
+            lo = int(m.group(1))
+            hi = int(m.group(2)) if m.group(2) else lo
+            item_range = (min(lo, hi), max(lo, hi))
+        del argv[i:i + 2]
+        raw = True
+    grep_word = None
+    if "--grep" in argv:
+        i = argv.index("--grep")
+        grep_word = argv[i + 1] if i + 1 < len(argv) else ""
+        del argv[i:i + 2]
+        raw = True
     transcript = None
     if "--from" in argv:
         i = argv.index("--from")
@@ -240,25 +457,41 @@ def report(argv):
     if log is None:
         print(f"No HANDOFF.md for {record}. Nothing to take over; create one with the handoff skill.")
         return 1
+    if raw and not relay:
+        print(raw_slice(record, transcript, budget=budget, item_range=item_range, grep_word=grep_word, full=full, level=level))
+        return 0
     card_path = os.path.join(record, "CARD.md")
     card = read(card_path)
     print(f"# Shift-in — records {record} · project {project}\n")
     print("## CARD.md" + (" (from the latest Summary)" if card and re.search("^## .*" + SUMMARY, card, re.M) else "") + "\n")
     print((from_latest(card, SUMMARY).strip() if card else "(no card yet — read the log below)"), "\n")
-    print("## HANDOFF.md (from the latest Shift-out)\n")
-    print(from_latest(log, SHIFT_OUT).strip(), "\n")
     heads = [h for h in re.findall(r"^### .+$", log, re.M) if not re.search(ARCHIVED, h)]
-    if heads and not re.search(SHIFT_OUT, heads[-1]):
+    latest_is_shift_out = bool(heads and re.search(SHIFT_OUT, heads[-1]))
+    print("## HANDOFF.md (from the latest Shift-out)\n")
+    if relay and card and latest_is_shift_out and not full:
+        print("(no entries after the latest Shift-out — covered by CARD.md above; use --full to print it)\n")
+    else:
+        recent_log = from_latest(log, SHIFT_OUT).strip()
+        if not full:
+            cap = RELAY_LOG_BUDGET if (relay and card) else LOG_BUDGET
+            recent_log = clip_tail(recent_log, cap, "HANDOFF.md trimmed")
+        print(recent_log, "\n")
+    if heads and not latest_is_shift_out:
         print(f"NOTE: the last entry is not a Shift-out ({heads[-1][4:]}). That conversation may have stopped without handing over.\n")
     index = read(os.path.join(record, "INDEX.md"))
     n = len(re.findall(r"^- ", index, re.M)) if index else 0
     print(f"## INDEX.md: {n} entries — open only when the next step needs a file or screenshot.\n")
     since = max(os.path.getmtime(p) for p in (log_path, card_path) if os.path.exists(p))
     print("## Reality check\n")
-    print(reality(project, since))
+    print(reality(project, since, full=full))
     if relay:
-        print("\n## Conversation so far (relay)\n")
-        print(relay_tail(record, transcript))
+        print("\n## Conversation archive (relay)\n")
+        if full:
+            print(relay_tail(record, transcript, budget=budget, full=True))
+        elif raw:
+            print(raw_slice(record, transcript, budget=budget, item_range=item_range, grep_word=grep_word, full=False, level=level))
+        else:
+            print(relay_summary(record, transcript))
     return 0
 
 

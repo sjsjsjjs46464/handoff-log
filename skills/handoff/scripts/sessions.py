@@ -12,6 +12,9 @@ Standard library only (on Windows, `archive` shrinks the agent's screenshots wit
     python sessions.py images TRANSCRIPT RECORD [--since TIME]
         save the screenshots the user pasted into RECORD/screenshots; identical images are saved once;
         prints "<time> <path>" per image
+    python sessions.py handoff RECORD [TRANSCRIPT] [--self] [--since TIME]
+        one-shot shift-out: detect current transcript (--self), save new user screenshots,
+        archive verbatim, verify, and print a short summary.
     python sessions.py archive TRANSCRIPT RECORD
         append the whole conversation, verbatim, to RECORD/conversations/<date>-<agent>-<id>.md (only items
         not yet there): messages, replies, thinking, tool calls and outputs. The user's images go to
@@ -488,6 +491,49 @@ def cmd_archive(a):
     return 0 if archive(a.transcript, a.record)[1] else 2
 
 
+def self_transcript():
+    """Find the current conversation transcript via session id present in environment variables."""
+    env_vals = set(os.environ.values())
+    hits = [p for p in transcripts() if session_id(p) in env_vals]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        return max(hits, key=os.path.getmtime)
+    return None
+
+
+def cmd_handoff(a):
+    """One-shot shift-out: resolve transcript, save new user images, archive & verify."""
+    transcript = a.transcript
+    if not transcript or a.self_mode:
+        transcript = self_transcript()
+        if not transcript:
+            print("Could not detect current transcript from environment. Recent candidates:")
+            for path in sorted(transcripts(), key=os.path.getmtime, reverse=True)[:3]:
+                print(f"  {datetime.fromtimestamp(os.path.getmtime(path)):%Y-%m-%d %H:%M} | {agent_of(path)} | id {session_id(path)}")
+            return 1
+    else:
+        transcript = find_transcript(transcript)
+    since = utc(a.since) if a.since else ""
+    images = Images(a.record)
+    saved = []
+    for ts, kind, label, _, imgs in entries(transcript):
+        if kind == "user" and not label and (ts or "") >= since:
+            for mime, data in imgs:
+                existed = bool(images.find(True, data))
+                images.save(True, ts, mime, data)
+                if not existed:
+                    saved.append(f"{local_time(ts)}  {images.find(True, data)}")
+    if saved:
+        print(f"New user screenshots ({len(saved)}):")
+        for line in saved:
+            print(f"  {line}")
+    else:
+        print("New user screenshots: 0")
+    _, ok = archive(transcript, a.record)
+    return 0 if ok else 2
+
+
 def cmd_list(a):
     print(f"Store: {store() or '(none set)'}")
     files = sorted(transcripts(), key=os.path.getmtime, reverse=True)
@@ -638,14 +684,19 @@ def main():
     pi.add_argument("transcript")
     pi.add_argument("record")
     pi.add_argument("--since")
+    ph = sub.add_parser("handoff")
+    ph.add_argument("record")
+    ph.add_argument("transcript", nargs="?")
+    ph.add_argument("--self", dest="self_mode", action="store_true")
+    ph.add_argument("--since")
     pa = sub.add_parser("archive")
     pa.add_argument("transcript")
     pa.add_argument("record")
     a = ap.parse_args()
-    if getattr(a, "transcript", None):
+    if a.cmd != "handoff" and getattr(a, "transcript", None):
         a.transcript = find_transcript(a.transcript)
     return {"list": cmd_list, "pending": cmd_pending, "quotes": cmd_quotes, "images": cmd_images,
-            "archive": cmd_archive}[a.cmd](a)
+            "handoff": cmd_handoff, "archive": cmd_archive}[a.cmd](a)
 
 
 if __name__ == "__main__":

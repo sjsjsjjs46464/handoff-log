@@ -13,9 +13,8 @@ Claude Code runs out of quota, so you move to Codex; Codex gets stuck, so you tr
 - **One setup for three agents**: Claude Code, Codex and Antigravity share the same skills and commands. Cursor and Gemini CLI use a rules file.
 - **Append-only**: no agent can edit or delete what another wrote. Mistakes are corrected by appending; the latest entry wins.
 - **Whole conversations, nothing lost**: at shift-out the entire conversation is archived verbatim in the record folder — every message, reply, tool call and output — then checked item by item, with the counts shown to you. When they match, you can safely delete the old conversation.
-- **No more compaction**: type `/relay` to continue in a fresh conversation. It reads the recent exchange verbatim and searches the archive for anything older instead of guessing.
-- **Screenshots survive**: images you paste into the chat are saved to the record folder with a complete text description, so an agent that never opens the image can still work from it.
-- **Quiet**: each conversation writes one automatic entry per day and never mentions it in replies. Otherwise the records are touched only at shift-out, shift-in, or when you ask.
+- **Three-layer loading (beats `/compact`)**: `/relay` and `/takeover` load **L1** first (`CARD.md` + status + archive pointer). When you later raise a topic, the agent checks **L2** (`HANDOFF.md` / `INDEX.md` / brief hits). Only for exact details does it read **L3** — the exact slice verbatim (text, quotes, image paths, doc paths, zero truncation).
+- **On-demand & quiet**: no automatic daily writes. Records are touched only at shift-out, shift-in, relay, or when you explicitly ask.
 - **Your project folder stays clean**: records live in one place; nothing is added to your projects.
 - **No dependencies**: Markdown plus three Python scripts that use only the standard library. No service, no network; your data stays on your machine.
 
@@ -61,7 +60,7 @@ A day in HANDOFF.md:
 | Quota ran out before you could hand over | `/takeover` in the new agent. It finds the old conversation on your disk, archives it and catches up from there |
 | Take over a specific project | `/takeover my-app` |
 | Save all your old conversations at once | `/handoff all`. It lists every conversation not archived yet, suggests which to keep and which are throwaway, and archives only the ones you pick. It never deletes a conversation for you |
-| Everyday work | Just work. After a conversation's first real work on a project each day, the agent quietly writes one entry |
+| Everyday work | Zero overhead — no automatic daily writes. Records are touched only on demand |
 
 `/takeover` with no project prints a list like this:
 
@@ -146,11 +145,12 @@ The scripts read conversation files and never modify them; they write only archi
 
 ## Token cost
 
-- Everyday: once per conversation per day, about 1.5k tokens (≈1k for the base rules plus the tail of the log). Shift-out, shift-in and relay each have their own short rules file, read only when used.
-- Shift-in: rules plus script output, about 6k–10k tokens, depending on how much was logged since the last shift-out.
-- Relay (`/relay`): plus the recent conversation verbatim (~60,000 characters), about 20k–30k tokens in all.
-- Archives cost disk, not tokens: the new conversation searches them instead of reading them. The longest real conversation tested (a 279 MB transcript) archived to 9 MB of text and about 30 MB of images.
-- Every ~300 lines of card, a summary is appended and shift-in reads from the latest summary, so the cost doesn't keep growing with the number of handoffs.
+- Everyday: **0 tokens** (on-demand only; no automatic daily writes).
+- Shift-in / Relay (L1): reads only `CARD.md`, reality check, archive pointer and the last short user message — typically **1.5k–3k tokens** in **1 page** (down from 20k–30k / 3–4 pages).
+- On topic (L2): `--raw --level 2 --grep <word>` pulls only matching lines in `HANDOFF.md` / `INDEX.md` and brief archive hits.
+- Exact detail (L3): `--raw --range <A>-<B>` or `--raw --grep <word>` pulls only that slice **verbatim** (no truncation; skips harness/tool noise unless `--full`).
+- Shift-out: `sessions.py handoff --self <record>` detects the current transcript, saves new user screenshots (1-line pointer in `INDEX.md`), archives verbatim and verifies in one call.
+- Archives cost disk, not tokens. Every ~300 lines of card, a summary is appended so shift-in stays bounded.
 
 ## Compared with other approaches
 

@@ -1,22 +1,24 @@
 # Shift-out
 
-1. **Find your transcript**: `sessions.py list --limit 5`. If your context was compacted, `sessions.py quotes <transcript>` prints the user's messages verbatim.
-2. **Catch up**: `sessions.py images <transcript> <record folder> --since "<your last shift-out, local time>"` saves pasted screenshots; add what is missing to `INDEX.md`. Read `HANDOFF.md` from the latest Shift-out to the end: other conversations may have logged work, and your card must cover it too, because the next agent reads the log only from this shift-out on.
-3. **Log**: append `### HH:MM · <agent> · Shift-out · "<conversation title>" (<id>)` with what is new since your last entry.
-4. **Card**: append a section to `CARD.md` (below).
-5. **Archive, last**: `sessions.py archive <transcript> <record folder>`. It adds every message, reply and tool output not yet archived, then checks each one. If you switched models or resumed and the conversation has several transcripts, archive each.
-6. **Tell the user** what was recorded, the next step and the archive's counts. "Verified": the old conversation can be deleted, but if they keep talking here first, `/handoff` again. "NOT COMPLETE": show what is missing and say not to delete.
+Keep shift-out to minimal tool calls (it runs at the end of a long conversation).
+
+1. **One-shot save & archive**: run `sessions.py handoff --self <record folder>` (optionally `--since "<last shift-out, local time>"`). It finds your transcript automatically, saves any new pasted screenshots, archives the conversation verbatim, and prints the counts and `Verified` status. If `--self` cannot detect your id, rerun with `<transcript>` from `sessions.py list --limit 3`.
+2. **INDEX (pointers only)**: if step 1 saved new screenshots or you depended on new docs, append 1-line pointers to `INDEX.md`. Do **not** write full verbatim descriptions unless the user asks or a text-only agent needs them.
+3. **Log**: append `### HH:MM · <agent> · Shift-out · "<conversation title>" (<id>)` as a short pointer (`- See CARD.md HH:MM.`) plus any loose fact not in the card — do not repeat the card here.
+4. **Card (L1 summary)**: append a compact section to `CARD.md` (below). If you switched models or resumed with multiple transcripts, archive each extra one with `sessions.py archive <transcript> <record folder>`.
+5. **Tell the user** what was recorded, the next step, and the archive's counts. "Verified": the old conversation can be deleted, but if they keep talking here first, `/handoff` again. "NOT COMPLETE": show what is missing and say not to delete.
 
 ## CARD.md section
 
-Only what changed since the previous section; the card as a whole must answer the next agent's first questions.
+Only what changed since the previous section; the card as a whole must answer the next agent's first questions in minimal tokens.
 ```markdown
 ## YYYY-MM-DD HH:MM · <agent> · "<conversation title>" (<id>)
-- Stopped at: done / half-done / waiting on whom; the user's last unfinished request, verbatim
+- Stopped at: done / half-done / waiting on whom; last unfinished request (short, or `#N` pointer if long)
 - Next (in order): ...
 - Key facts: numbers, deadlines, requirements — source + page
 - Decisions: ...   Do not revive: ... (rejected / failed)
-- User's words: "<the verbatim quotes behind these decisions>"
+- User's words: "<1–3 decisive short quotes, or pointers `#N` if long>"
+- Pointers (images / docs / quotes): <paths, page/section, or `#range` / keywords — do not paste full text>
 - Risks / to confirm: ...
 - Replaces: <earlier card lines no longer true>
 ```
@@ -24,17 +26,8 @@ Once ~300 lines have built up since the last Summary (or the start), append `## 
 
 ## INDEX.md entry
 
+Default to **location + 1-line label** (minimal tokens):
 ```markdown
-- <absolute path, or screenshots/<file>> — from "<conversation title>" (<id>), YYYY-MM-DD HH:MM
-  - User's words: "<verbatim>"   · CORE or reference (superseded by …)
-  - Key facts: requirements, numbers, deadlines, wording, with page or section (≤ 10 lines)
+- <absolute path, or screenshots/<file>> — "<conversation title>" (<id>), YYYY-MM-DD HH:MM · CORE or ref · <1-line label>
 ```
-`extract_text.py <file>` prints the text of docx/pptx/xlsx/xmind/pdf.
-
-**Screenshots** also get a description complete enough to work from without opening the image:
-- all text verbatim, pop-ups and toolbars included;
-- the structure: table rows × columns with values, which arrow goes where, hierarchy, order, what is highlighted or crossed out;
-- what it means for the work, kept apart from what is shown;
-- anything illegible or cut off.
-
-This is for images the user pasted. Your own screenshots need no entry: if one matters, say in a few words in the log what it showed.
+Only add a longer description / `extract_text.py` facts when the user explicitly asks or a text-only agent cannot open the file/image. Agent-taken screenshots need no `INDEX.md` entry.
